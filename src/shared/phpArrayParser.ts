@@ -14,23 +14,28 @@ export function parsePhpArray(phpStr: string): any {
     if (match) {
         phpStr = match[0];
     }
+    phpStr = phpStr.replace(/NULL/g, 'null')
+                   .replace(/Null/g, 'null')
+                   .replace(/array\(/g, 'array (')
+                   .replace(/\(object\) array \(/g, 'array (');
 
-    const inner = phpStr.slice(8, -1).trim();
+    const openIndex = phpStr.indexOf('(');
+    const closeIndex = phpStr.lastIndexOf(')');
+    if (openIndex < 0 || closeIndex <= openIndex) {
+        throw new Error('Invalid PHP array format');
+    }
+
+    const inner = phpStr.slice(openIndex + 1, closeIndex).trim();
     return parseObject(inner);
 }
 
 function parseObject(str: string): any {
-    // 预处理：将所有 "NULL" 或 "Null" 替换为 "null"
-    str = str.replace(/NULL/g, 'null').replace(/Null/g, 'null');
-    // 预处理：将 "(object) array (" 替换为 "array ("，并将 "array(" 替换为 "array ("
-    str = str.replace(/array\(/g, 'array (').replace(/\(object\) array \(/g, 'array (');
-    
     const result: any = {};
     let i = 0;
 
     while (i < str.length) {
         // 跳过空白和换行
-        while (i < str.length && /\s/.test(str[i])) i++;
+        while (i < str.length && isWhitespace(str[i])) i++;
         if (i >= str.length) break;
 
         // 解析键
@@ -38,10 +43,10 @@ function parseObject(str: string): any {
         i = key.end;
 
         // 跳过 '=>'
-        while (i < str.length && /\s/.test(str[i])) i++;
+        while (i < str.length && isWhitespace(str[i])) i++;
         if (str.slice(i, i + 2) !== '=>') throw new Error(`Expected '=>' at position ${i}`);
         i += 2;
-        while (i < str.length && /\s/.test(str[i])) i++;
+        while (i < str.length && isWhitespace(str[i])) i++;
 
         // 解析值
         const value = parseValue(str, i);
@@ -50,7 +55,7 @@ function parseObject(str: string): any {
         result[key.value] = value.value;
 
         // 跳过逗号
-        while (i < str.length && /\s/.test(str[i])) i++;
+        while (i < str.length && isWhitespace(str[i])) i++;
         if (i < str.length && str[i] === ',') i++;
     }
 
@@ -74,9 +79,9 @@ function parseKey(str: string, start: number): { value: string | number; end: nu
         if (str[i] !== "'") throw new Error(`Unterminated string key at position ${start}`);
         i++;
         return { value: key, end: i };
-    } else if (/\d/.test(str[i])) {
+    } else if (isDigit(str[i])) {
         let num = '';
-        while (i < str.length && /\d/.test(str[i])) {
+        while (i < str.length && isDigit(str[i])) {
             num += str[i];
             i++;
         }
@@ -97,9 +102,9 @@ function parseValue(str: string, start: number): { value: any; end: number } {
         return { value: false, end: i + 5 };
     } else if (str.slice(i, i + 4) === 'null') {
         return { value: null, end: i + 4 };
-    } else if (/\d/.test(str[i]) || str[i] === '-') {
+    } else if (isDigit(str[i]) || str[i] === '-') {
         let num = '';
-        while (i < str.length && /[\d\.\-]/.test(str[i])) {
+        while (i < str.length && isNumberChar(str[i])) {
             num += str[i];
             i++;
         }
@@ -133,7 +138,7 @@ function parseArray(str: string, start: number): { value: any; end: number } {
     let i = start;
     if (str.slice(i, i + 6) !== 'array ') throw new Error(`Expected 'array' at position ${i}`);
     i += 6;
-    while (i < str.length && /\s/.test(str[i])) i++;
+    while (i < str.length && isWhitespace(str[i])) i++;
     if (str[i] !== '(') throw new Error(`Expected '(' after 'array' at position ${i}`);
     i++; // 跳过 (
 
@@ -169,4 +174,16 @@ function parseArray(str: string, start: number): { value: any; end: number } {
     const inner = str.slice(startInner, i - 1); // 从 startInner 到 ) 之前
     const value = parseObject(inner);
     return { value, end: i }; // i 现在指向 ) 之后
+}
+
+function isWhitespace(ch: string): boolean {
+    return ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t' || ch === '\f';
+}
+
+function isDigit(ch: string): boolean {
+    return ch >= '0' && ch <= '9';
+}
+
+function isNumberChar(ch: string): boolean {
+    return isDigit(ch) || ch === '.' || ch === '-';
 }

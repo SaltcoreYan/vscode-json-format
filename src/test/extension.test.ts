@@ -3,7 +3,9 @@ import * as assert from 'assert';
 // You can import and use all API from the 'vscode' module
 // as well as import your extension to test it
 import * as vscode from 'vscode';
-import { tryParseJsonFragments } from '../shared/parseJson';
+import { hasDecodableEscapes } from '../shared/decode';
+import { parsePhpArray } from '../shared/phpArrayParser';
+import { tryParseFlexible, tryParseJsonFragments } from '../shared/parseJson';
 
 suite('Extension Test Suite', () => {
 	vscode.window.showInformationMessage('Start all tests.');
@@ -62,6 +64,34 @@ suite('Extension Test Suite', () => {
 		assert.ok(result.value);
 		assert.strictEqual(result.value.length, 2);
 		assert.deepStrictEqual(result.value.map(item => item.value), [[1, { a: 2 }], [3, 4]]);
+	});
+
+	test('已知 JSON 片段解析时不再截取外层文本', () => {
+		const result = tryParseFlexible('prefix {"a":1} suffix', 6, { extractFragment: false });
+
+		assert.strictEqual(result.value, null);
+	});
+
+	test('检测原文是否包含需要递归还原的转义内容', () => {
+		assert.strictEqual(hasDecodableEscapes('{"name":"中文"}'), false);
+		assert.strictEqual(hasDecodableEscapes('{"name":"\\\\u4e2d"}'), true);
+		assert.strictEqual(hasDecodableEscapes('{"line":"\\\\n"}'), true);
+	});
+
+	test('PHP array 解析保留 NULL 和紧凑 array 写法兼容', () => {
+		const input = "array('id'=>1,'name'=>NULL,'items'=>array('first'=>(object) array ('ok'=>true)))";
+
+		const result = parsePhpArray(input);
+
+		assert.deepStrictEqual(result, {
+			id: 1,
+			name: null,
+			items: {
+				first: {
+					ok: true
+				}
+			}
+		});
 	});
 
 	test('命令会原地格式化日志中的多个 JSON 片段', async () => {

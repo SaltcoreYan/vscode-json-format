@@ -1,4 +1,10 @@
 // 处理字符串的unicode编码
+const RE_DECODABLE_ESCAPE = /\\(?:u[0-9a-f]{4}|x[0-9a-f]{2}|[nrtbf/"\\])/i;
+
+export function hasDecodableEscapes(input: string): boolean {
+    return RE_DECODABLE_ESCAPE.test(input);
+}
+
 export function decodeUnicodeEscapes(input: string): string {
     if (!input || typeof input !== 'string') return input;
 

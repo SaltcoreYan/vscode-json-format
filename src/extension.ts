@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
-import { deepDecodeUnicode } from './shared/decode';
+import { deepDecodeUnicode, hasDecodableEscapes } from './shared/decode';
 import { type JsonFragmentsParseResult, type ParsedJsonFragment, type ParseResult, tryParseFlexible, tryParseJsonFragments } from "./shared/parseJson";
 import { parsePhpArray } from './shared/phpArrayParser';
 
@@ -70,6 +70,7 @@ export function activate(context: vscode.ExtensionContext) {
         // 仅在主线程做一次 Unicode 还原
         const cfg = vscode.workspace.getConfiguration('json-format');
         const enableDecode = cfg.get<boolean>('decodeUnicode', true);
+        const shouldDecode = enableDecode && hasDecodableEscapes(text);
 
         let parseResult: ParseResult | null = null;
         let formatted: string | null = null;
@@ -86,11 +87,13 @@ export function activate(context: vscode.ExtensionContext) {
 
         if (match[1]) {
             // 说明是json
-            const fragmentsResult = await parseJsonFragments(text);
+            const fragmentsResult = await parseJsonFragments(text, undefined, sizeBytes);
             if (fragmentsResult.value && fragmentsResult.value.length > 1) {
-                formatted = formatJsonFragments(text, fragmentsResult.value, indent, eolStr, enableDecode);
+                formatted = formatJsonFragments(text, fragmentsResult.value, indent, eolStr, shouldDecode);
+            } else if (fragmentsResult.value && fragmentsResult.value.length === 1) {
+                formatted = formatJsonValue(fragmentsResult.value[0].value, indent, eolStr, shouldDecode);
             } else {
-                parseResult = await parseJson(text);
+                parseResult = await parseJson(text, undefined, sizeBytes);
             }
         } else if (match[2]) {
             // 说明是array
@@ -131,7 +134,7 @@ export function activate(context: vscode.ExtensionContext) {
         }
 
         if (!formatted && parseResult) {
-            formatted = formatJsonValue(parseResult.value, indent, eolStr, enableDecode);
+            formatted = formatJsonValue(parseResult.value, indent, eolStr, shouldDecode);
         }
         if (formatted === null) {
             vscode.window.showErrorMessage('JSON 解析失败：无法生成格式化结果。');
@@ -181,27 +184,41 @@ function formatJsonValue(value: any, indent: string | number, eolStr: string, en
 }
 
 function formatJsonFragments(text: string, fragments: ParsedJsonFragment[], indent: string | number, eolStr: string, enableDecode: boolean): string {
-    let formatted = '';
+    const parts: string[] = [];
+    let formattedLength = 0;
+    let formattedEnd = '';
     let lastEnd = 0;
 
     for (const fragment of fragments) {
         const before = text.slice(lastEnd, fragment.start);
-        if (lastEnd > 0 && before.length > 0 && !startsWithLineBreak(before) && !endsWithLineBreak(formatted)) {
-            formatted += eolStr;
+        if (lastEnd > 0 && before.length > 0 && !startsWithLineBreak(before) && !endsWithLineBreak(formattedEnd)) {
+            parts.push(eolStr);
+            formattedLength += eolStr.length;
+            formattedEnd = eolStr;
         }
-        formatted += before;
-        if (formatted.length > 0 && !endsWithLineBreak(formatted)) {
-            formatted += eolStr;
+        if (before.length > 0) {
+            parts.push(before);
+            formattedLength += before.length;
+            formattedEnd = before;
         }
-        formatted += formatJsonValue(fragment.value, indent, eolStr, enableDecode);
+        if (formattedLength > 0 && !endsWithLineBreak(formattedEnd)) {
+            parts.push(eolStr);
+            formattedLength += eolStr.length;
+            formattedEnd = eolStr;
+        }
+        const jsonText = formatJsonValue(fragment.value, indent, eolStr, enableDecode);
+        parts.push(jsonText);
+        formattedLength += jsonText.length;
+        formattedEnd = jsonText;
         lastEnd = fragment.end;
     }
 
     const after = text.slice(lastEnd);
-    if (after.length > 0 && !startsWithLineBreak(after) && !endsWithLineBreak(formatted)) {
-        formatted += eolStr;
+    if (after.length > 0 && !startsWithLineBreak(after) && !endsWithLineBreak(formattedEnd)) {
+        parts.push(eolStr);
     }
-    return formatted + after;
+    parts.push(after);
+    return parts.join('');
 }
 
 function startsWithLineBreak(text: string): boolean {
@@ -293,8 +310,7 @@ async function parseWithWorker(input: string, token: vscode.CancellationToken | 
     }
 }
 
-async function parseJson(text: string, token?: vscode.CancellationToken): Promise<ParseResult> {
-    const sizeBytes = Buffer.byteLength(text, 'utf8');
+async function parseJson(text: string, token?: vscode.CancellationToken, sizeBytes = Buffer.byteLength(text, 'utf8')): Promise<ParseResult> {
 
     // 快速路径：小输入优先在主线程解析（最多尝试 3 层反转义）
     let parseResult: ParseResult | null = null;
@@ -317,9 +333,7 @@ async function parseJson(text: string, token?: vscode.CancellationToken): Promis
     return parseResult;
 }
 
-async function parseJsonFragments(text: string, token?: vscode.CancellationToken): Promise<JsonFragmentsParseResult> {
-    const sizeBytes = Buffer.byteLength(text, 'utf8');
-
+async function parseJsonFragments(text: string, token?: vscode.CancellationToken, sizeBytes = Buffer.byteLength(text, 'utf8')): Promise<JsonFragmentsParseResult> {
     if (sizeBytes <= SMALL_INPUT_THRESHOLD) {
         return tryParseJsonFragments(text, 3);
     }

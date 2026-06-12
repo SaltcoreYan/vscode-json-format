@@ -5,6 +5,7 @@ export type ParseResult = { value: any | null; error?: Error; finalText?: string
 export type JsonFragmentRange = { start: number; end: number };
 export type ParsedJsonFragment = JsonFragmentRange & { value: any; finalText: string };
 export type JsonFragmentsParseResult = { value: ParsedJsonFragment[] | null; error?: Error; finalText?: string };
+export type FlexibleParseOptions = { extractFragment?: boolean };
 
 // 预编译正则，避免循环中重复创建
 const RE_JSON_LIKE = /^[\{\[]/;
@@ -16,18 +17,20 @@ const RE_N = /\\n/g;
 const RE_R = /\\r/g;
 const RE_T = /\\t/g;
 
-export function tryParseFlexible(input: string, maxDepth = 6): ParseResult {
+export function tryParseFlexible(input: string, maxDepth = 6, options: FlexibleParseOptions = {}): ParseResult {
     let s = input;
     let lastErr: Error | undefined;
 
     // 去除{ } 前后的内容
-    const fragment = findJsonFragmentRanges(s)[0];
-    if (fragment) {
-        s = s.slice(fragment.start, fragment.end);
-    } else {
-        const match = s.match(/{[\s\S]*}/);
-        if (match) {
-            s = match[0];
+    if (options.extractFragment !== false) {
+        const fragment = findJsonFragmentRanges(s)[0];
+        if (fragment) {
+            s = s.slice(fragment.start, fragment.end);
+        } else {
+            const match = s.match(/{[\s\S]*}/);
+            if (match) {
+                s = match[0];
+            }
         }
     }
     
@@ -94,7 +97,7 @@ export function tryParseJsonFragments(input: string, maxDepth = 6): JsonFragment
 
     for (const range of ranges) {
         const source = input.slice(range.start, range.end);
-        const result = tryParseFlexible(source, maxDepth);
+        const result = tryParseFlexible(source, maxDepth, { extractFragment: false });
         if (result.value !== null) {
             fragments.push({
                 start: range.start,
