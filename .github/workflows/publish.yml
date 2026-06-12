@@ -1,0 +1,52 @@
+name: Publish VS Code Extension
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Set version from tag
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag must be vX.Y.Z, got $GITHUB_REF_NAME"
+            exit 1
+          fi
+          npm version --no-git-tag-version "$VERSION"
+
+      - run: npm run compile
+
+      - run: xvfb-run -a npm test
+
+      - run: mkdir -p dist
+
+      - name: Package VSIX
+        shell: bash
+        run: npx vsce package --out "dist/json-format-sortcore-${GITHUB_REF_NAME#v}.vsix"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-extension-vsix
+          path: dist/*.vsix
+
+      - name: Publish to VS Code Marketplace
+        shell: bash
+        run: npx vsce publish --packagePath "dist/json-format-sortcore-${GITHUB_REF_NAME#v}.vsix" --pat "${{ secrets.VSCE_PAT }}"
