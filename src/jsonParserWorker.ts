@@ -1,10 +1,13 @@
 import { parentPort } from 'worker_threads';
-import { tryParseFlexible } from './shared/parseJson';
+import { tryParseFlexible, tryParseJsonFragments } from './shared/parseJson';
 
 //  worker 里解析json
-parentPort?.on('message', (input: string) => {
+parentPort?.on('message', (message: string | { mode: 'fragments'; input: string }) => {
+    const input = typeof message === 'string' ? message : message.input;
     try {
-        const result = tryParseFlexible(input, 6);
+        const result = typeof message === 'string'
+            ? tryParseFlexible(input, 6)
+            : tryParseJsonFragments(input, 6);
         if (result.value !== null) {
             parentPort!.postMessage({
                 value: result.value,           // 不再 deepDecodeUnicode

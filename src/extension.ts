@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
 import { deepDecodeUnicode } from './shared/decode';
-import { type ParseResult, tryParseFlexible } from "./shared/parseJson";
+import { type JsonFragmentsParseResult, type ParsedJsonFragment, type ParseResult, tryParseFlexible, tryParseJsonFragments } from "./shared/parseJson";
 import { parsePhpArray } from './shared/phpArrayParser';
 
 // 预编译正则，避免重复创建
@@ -60,11 +60,23 @@ export function activate(context: vscode.ExtensionContext) {
             return;
         }
 
-        let parseResult: ParseResult;
+        // 读取编辑器缩进/EOL
+        const editorOpts = editor.options;
+        const useSpaces = editorOpts.insertSpaces === true;
+        const tabSize = Number(editorOpts.tabSize) > 0 ? Number(editorOpts.tabSize) : 4;
+        const indent: string | number = useSpaces ? tabSize : '\t';
+        const eolStr = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+
+        // 仅在主线程做一次 Unicode 还原
+        const cfg = vscode.workspace.getConfiguration('json-format');
+        const enableDecode = cfg.get<boolean>('decodeUnicode', true);
+
+        let parseResult: ParseResult | null = null;
+        let formatted: string | null = null;
 
         const trimmedText = text;
 
-        const regex = /({)|(array)/i;
+        const regex = /({|\[)|(array)/i;
         const match = trimmedText.match(regex);
 
         if (!match) {
@@ -74,7 +86,12 @@ export function activate(context: vscode.ExtensionContext) {
 
         if (match[1]) {
             // 说明是json
-            parseResult = await parseJson(text);
+            const fragmentsResult = await parseJsonFragments(text);
+            if (fragmentsResult.value && fragmentsResult.value.length > 1) {
+                formatted = formatJsonFragments(text, fragmentsResult.value, indent, eolStr, enableDecode);
+            } else {
+                parseResult = await parseJson(text);
+            }
         } else if (match[2]) {
             // 说明是array
             parseResult = await parseArray(text);
@@ -83,12 +100,12 @@ export function activate(context: vscode.ExtensionContext) {
             return;
         }
 
-        if (parseResult.value === null) {
+        if (!formatted && (!parseResult || parseResult.value === null)) {
             // 从错误消息中提取位置并计算行列，给出片段预览
-            const errMsg = parseResult.error?.message || '无法解析为 JSON';
+            const errMsg = parseResult?.error?.message || '无法解析为 JSON';
 
             let detail = errMsg;
-            const finalText = parseResult.finalText ?? text;
+            const finalText = parseResult?.finalText ?? text;
 
             if ((errMsg || '').toLowerCase().includes('超时')) {
                 detail = '解析超时（输入可能过大或存在复杂多重转义），可尝试选中更小范围再试。';
@@ -113,22 +130,12 @@ export function activate(context: vscode.ExtensionContext) {
             return;
         }
 
-        // 读取编辑器缩进/EOL
-        const editorOpts = editor.options;
-        const useSpaces = editorOpts.insertSpaces === true;
-        const tabSize = Number(editorOpts.tabSize) > 0 ? Number(editorOpts.tabSize) : 4;
-        const indent: string | number = useSpaces ? tabSize : '\t';
-        const eolStr = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
-
-        // 仅在主线程做一次 Unicode 还原
-        const cfg = vscode.workspace.getConfiguration('json-format');
-        const enableDecode = cfg.get<boolean>('decodeUnicode', true);
-        const outputObj = enableDecode ? deepDecodeUnicode(parseResult.value) : parseResult.value;
-
-        // 用编辑器缩进格式化
-        let formatted = JSON.stringify(outputObj, null, indent);
-        if (eolStr === '\r\n') {
-            formatted = formatted.replace(RE_LF, '\r\n');
+        if (!formatted && parseResult) {
+            formatted = formatJsonValue(parseResult.value, indent, eolStr, enableDecode);
+        }
+        if (formatted === null) {
+            vscode.window.showErrorMessage('JSON 解析失败：无法生成格式化结果。');
+            return;
         }
 
         // 若需要按设置补尾行换行（可选）
@@ -164,6 +171,128 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(disposable);
 }
 
+function formatJsonValue(value: any, indent: string | number, eolStr: string, enableDecode: boolean): string {
+    const outputObj = enableDecode ? deepDecodeUnicode(value) : value;
+    let formatted = JSON.stringify(outputObj, null, indent);
+    if (eolStr === '\r\n') {
+        formatted = formatted.replace(RE_LF, '\r\n');
+    }
+    return formatted;
+}
+
+function formatJsonFragments(text: string, fragments: ParsedJsonFragment[], indent: string | number, eolStr: string, enableDecode: boolean): string {
+    let formatted = '';
+    let lastEnd = 0;
+
+    for (const fragment of fragments) {
+        const before = text.slice(lastEnd, fragment.start);
+        if (lastEnd > 0 && before.length > 0 && !startsWithLineBreak(before) && !endsWithLineBreak(formatted)) {
+            formatted += eolStr;
+        }
+        formatted += before;
+        if (formatted.length > 0 && !endsWithLineBreak(formatted)) {
+            formatted += eolStr;
+        }
+        formatted += formatJsonValue(fragment.value, indent, eolStr, enableDecode);
+        lastEnd = fragment.end;
+    }
+
+    const after = text.slice(lastEnd);
+    if (after.length > 0 && !startsWithLineBreak(after) && !endsWithLineBreak(formatted)) {
+        formatted += eolStr;
+    }
+    return formatted + after;
+}
+
+function startsWithLineBreak(text: string): boolean {
+    return text.startsWith('\n') || text.startsWith('\r');
+}
+
+function endsWithLineBreak(text: string): boolean {
+    return text.endsWith('\n') || text.endsWith('\r');
+}
+
+async function parseWithWorker(input: string, token: vscode.CancellationToken | undefined, mode: 'single'): Promise<ParseResult>;
+async function parseWithWorker(input: string, token: vscode.CancellationToken | undefined, mode: 'fragments'): Promise<JsonFragmentsParseResult>;
+async function parseWithWorker(input: string, token: vscode.CancellationToken | undefined, mode: 'single' | 'fragments'): Promise<ParseResult | JsonFragmentsParseResult> {
+    const primary = path.join(__dirname, 'jsonParserWorker.js');
+    const fallback = path.join(vscode.extensions.getExtension('publisher.json-format')?.extensionPath || '', 'out', 'jsonParserWorker.js');
+    const workerPath = fs.existsSync(primary) ? primary : fallback;
+
+    if (!fs.existsSync(workerPath)) {
+        return { value: null, error: new Error('找不到 out/jsonParserWorker.js（请运行 npm run compile）'), finalText: input };
+    }
+
+    try {
+        const worker = new Worker(workerPath);
+        let finished = false;
+
+        return await new Promise<ParseResult | JsonFragmentsParseResult>((resolve) => {
+            const cleanup = () => {
+                try { worker.terminate(); } catch {  }
+            };
+
+            // 支持用户取消
+            const onCancel = () => {
+                if (finished) return;
+                finished = true;
+                cleanup();
+                resolve({ value: null, error: new Error('已取消'), finalText: input });
+            };
+            const cancelSub = token?.onCancellationRequested(onCancel);
+
+            const timer = setTimeout(() => {
+                if (finished) return;
+                finished = true;
+                cleanup();
+                cancelSub?.dispose(); // 释放订阅
+                resolve({ value: null, error: new Error('解析超时'), finalText: input });
+            }, WORKER_PARSE_TIMEOUT_MS);
+
+            worker.on('message', (msg: any) => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(timer);
+                cleanup();
+                cancelSub?.dispose(); // 释放订阅
+                if (msg && msg.value !== undefined) {
+                    resolve({ value: msg.value, finalText: msg.finalText ?? input });
+                } else {
+                    resolve({ value: null, error: new Error(msg && msg.error ? msg.error : '解析失败'), finalText: msg && msg.finalText ? msg.finalText : input });
+                }
+            });
+
+            worker.on('error', (err) => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(timer);
+                cleanup();
+                cancelSub?.dispose(); // 释放订阅
+                resolve({ value: null, error: err as Error, finalText: input });
+            });
+
+            worker.postMessage(mode === 'fragments' ? { mode, input } : input);
+        });
+    } catch (e) {
+        // 回退：主线程解析（带超时保护）
+        return new Promise<ParseResult | JsonFragmentsParseResult>(resolve => {
+            const t = setTimeout(() => {
+                resolve({ value: null, error: new Error('解析超时（回退）'), finalText: input });
+            }, WORKER_PARSE_TIMEOUT_MS);
+            Promise.resolve().then(() => {
+                try {
+                    const r = mode === 'fragments' ? tryParseJsonFragments(input, 6) : tryParseFlexible(input, 6);
+                    clearTimeout(t);
+                    resolve(r);
+                } catch (err) {
+                    clearTimeout(t);
+                    resolve({ value: null, error: err as Error, finalText: input });
+                }
+            });
+        });
+    }
+}
+
 async function parseJson(text: string, token?: vscode.CancellationToken): Promise<ParseResult> {
     const sizeBytes = Buffer.byteLength(text, 'utf8');
 
@@ -176,95 +305,32 @@ async function parseJson(text: string, token?: vscode.CancellationToken): Promis
 
     // 如快速路径失败或输入较大，使用 worker
     if (!parseResult) {
-        async function parseWithWorker(input: string, token?: vscode.CancellationToken): Promise<ParseResult> {
-            const primary = path.join(__dirname, 'jsonParserWorker.js');
-            const fallback = path.join(vscode.extensions.getExtension('publisher.json-format')?.extensionPath || '', 'out', 'jsonParserWorker.js');
-            const workerPath = fs.existsSync(primary) ? primary : fallback;
-
-            if (!fs.existsSync(workerPath)) {
-                return { value: null, error: new Error('找不到 out/jsonParserWorker.js（请运行 npm run compile）'), finalText: input };
-            }
-
-            try {
-                const worker = new Worker(workerPath);
-                let finished = false;
-
-                return await new Promise<ParseResult>((resolve) => {
-                    const cleanup = () => {
-                        try { worker.terminate(); } catch {  }
-                    };
-
-                    // 支持用户取消
-                    const onCancel = () => {
-                        if (finished) return;
-                        finished = true;
-                        cleanup();
-                        resolve({ value: null, error: new Error('已取消'), finalText: input });
-                    };
-                    const cancelSub = token?.onCancellationRequested(onCancel);
-
-                    const timer = setTimeout(() => {
-                        if (finished) return;
-                        finished = true;
-                        cleanup();
-                        cancelSub?.dispose(); // 释放订阅
-                        resolve({ value: null, error: new Error('解析超时'), finalText: input });
-                    }, WORKER_PARSE_TIMEOUT_MS);
-
-                    worker.on('message', (msg: any) => {
-                        if (finished) return;
-                        finished = true;
-                        clearTimeout(timer);
-                        cleanup();
-                        cancelSub?.dispose(); // 释放订阅
-                        if (msg && msg.value !== undefined) {
-                            resolve({ value: msg.value, finalText: msg.finalText ?? input });
-                        } else {
-                            resolve({ value: null, error: new Error(msg && msg.error ? msg.error : '解析失败'), finalText: msg && msg.finalText ? msg.finalText : input });
-                        }
-                    });
-
-                    worker.on('error', (err) => {
-                        if (finished) return;
-                        finished = true;
-                        clearTimeout(timer);
-                        cleanup();
-                        cancelSub?.dispose(); // 释放订阅
-                        resolve({ value: null, error: err as Error, finalText: input });
-                    });
-
-                    worker.postMessage(input);
-                });
-            } catch (e) {
-                // 回退：主线程解析（带超时保护）
-                return new Promise<ParseResult>(resolve => {
-                    const t = setTimeout(() => {
-                        resolve({ value: null, error: new Error('解析超时（回退）'), finalText: input });
-                    }, WORKER_PARSE_TIMEOUT_MS);
-                    Promise.resolve().then(() => {
-                        try {
-                            const r = tryParseFlexible(input, 6);
-                            clearTimeout(t);
-                            resolve(r);
-                        } catch (err) {
-                            clearTimeout(t);
-                            resolve({ value: null, error: err as Error, finalText: input });
-                        }
-                    });
-                });
-            }
-        }
-
         parseResult = await vscode.window.withProgress(
             { location: vscode.ProgressLocation.Notification, title: '解析 JSON...', cancellable: true },
             async (_progress, token) => {
                 await new Promise(r => setTimeout(r, 0));
-                return parseWithWorker(text, token);
+                return parseWithWorker(text, token, 'single');
             }
         );
     }
 
     return parseResult;
+}
+
+async function parseJsonFragments(text: string, token?: vscode.CancellationToken): Promise<JsonFragmentsParseResult> {
+    const sizeBytes = Buffer.byteLength(text, 'utf8');
+
+    if (sizeBytes <= SMALL_INPUT_THRESHOLD) {
+        return tryParseJsonFragments(text, 3);
+    }
+
+    return await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: '解析 JSON 片段...', cancellable: true },
+        async (_progress, token) => {
+            await new Promise(r => setTimeout(r, 0));
+            return parseWithWorker(text, token, 'fragments');
+        }
+    );
 }
 
 async function parseArray(text: string, token?: vscode.CancellationToken): Promise<ParseResult> {

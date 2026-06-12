@@ -2,6 +2,9 @@ import { parse as jsoncParse, ParseError } from 'jsonc-parser';
 
 // 定义解析结果的数据类型
 export type ParseResult = { value: any | null; error?: Error; finalText?: string };
+export type JsonFragmentRange = { start: number; end: number };
+export type ParsedJsonFragment = JsonFragmentRange & { value: any; finalText: string };
+export type JsonFragmentsParseResult = { value: ParsedJsonFragment[] | null; error?: Error; finalText?: string };
 
 // 预编译正则，避免循环中重复创建
 const RE_JSON_LIKE = /^[\{\[]/;
@@ -18,9 +21,14 @@ export function tryParseFlexible(input: string, maxDepth = 6): ParseResult {
     let lastErr: Error | undefined;
 
     // 去除{ } 前后的内容
-    const match = s.match(/{[\s\S]*}/);
-    if (match) {
-        s = match[0];
+    const fragment = findJsonFragmentRanges(s)[0];
+    if (fragment) {
+        s = s.slice(fragment.start, fragment.end);
+    } else {
+        const match = s.match(/{[\s\S]*}/);
+        if (match) {
+            s = match[0];
+        }
     }
     
     // 处理字符串之前，压缩多个反斜杠紧邻引号为 \"（避免后续外层引号判断被多反斜杠干扰）
@@ -78,4 +86,121 @@ export function tryParseFlexible(input: string, maxDepth = 6): ParseResult {
             return { value: null, error: (je as Error) ?? lastErr, finalText: s };
         }
     }
+}
+
+export function tryParseJsonFragments(input: string, maxDepth = 6): JsonFragmentsParseResult {
+    const ranges = findJsonFragmentRanges(input);
+    const fragments: ParsedJsonFragment[] = [];
+
+    for (const range of ranges) {
+        const source = input.slice(range.start, range.end);
+        const result = tryParseFlexible(source, maxDepth);
+        if (result.value !== null) {
+            fragments.push({
+                start: range.start,
+                end: range.end,
+                value: result.value,
+                finalText: result.finalText ?? source
+            });
+        }
+    }
+
+    return fragments.length > 0
+        ? { value: fragments, finalText: input }
+        : { value: null, error: new Error('未找到可解析的 JSON 片段'), finalText: input };
+}
+
+function findJsonFragmentRanges(input: string): JsonFragmentRange[] {
+    const ranges: JsonFragmentRange[] = [];
+    const stack: string[] = [];
+    let start = -1;
+    let inString = false;
+    let escaped = false;
+    let inLineComment = false;
+    let inBlockComment = false;
+
+    const reset = () => {
+        stack.length = 0;
+        start = -1;
+        inString = false;
+        escaped = false;
+        inLineComment = false;
+        inBlockComment = false;
+    };
+
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        const next = input[i + 1];
+
+        if (stack.length === 0) {
+            if (ch === '{' || ch === '[') {
+                start = i;
+                stack.push(ch === '{' ? '}' : ']');
+            }
+            continue;
+        }
+
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === '"') {
+                inString = false;
+            }
+            continue;
+        }
+
+        if (inLineComment) {
+            if (ch === '\n' || ch === '\r') {
+                inLineComment = false;
+            }
+            continue;
+        }
+
+        if (inBlockComment) {
+            if (ch === '*' && next === '/') {
+                inBlockComment = false;
+                i++;
+            }
+            continue;
+        }
+
+        if (ch === '"') {
+            inString = true;
+            continue;
+        }
+
+        if (ch === '/' && next === '/') {
+            inLineComment = true;
+            i++;
+            continue;
+        }
+
+        if (ch === '/' && next === '*') {
+            inBlockComment = true;
+            i++;
+            continue;
+        }
+
+        if (ch === '{' || ch === '[') {
+            stack.push(ch === '{' ? '}' : ']');
+            continue;
+        }
+
+        if (ch === '}' || ch === ']') {
+            if (stack[stack.length - 1] !== ch) {
+                reset();
+                continue;
+            }
+
+            stack.pop();
+            if (stack.length === 0 && start >= 0) {
+                ranges.push({ start, end: i + 1 });
+                reset();
+            }
+        }
+    }
+
+    return ranges;
 }

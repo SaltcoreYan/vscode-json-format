@@ -4,6 +4,7 @@ Format and normalize JSON or JSON-like strings in the editor.
 
 Features:
 - Flexible parsing: raw JSON, JSON in escaped strings, multi-layer escapes.
+- Multi-fragment formatting: when logs or text contain multiple raw JSON/JSONC fragments, non-JSON text is preserved and each JSON fragment is moved to its own line before formatting.
 - Unicode unescaping: restore \uXXXX and surrogate pairs.
 - JSONC tolerant (optional in parser): comments and trailing commas.
 - Fast path for small inputs; worker offloading for large/complex cases.
