@@ -42,8 +42,8 @@
 - `.vscode/launch.json`：扩展调试配置，启动前依赖默认构建任务。
 - `.vscode/tasks.json`：默认构建任务为 `npm run watch`。
 - `.vscode-test.mjs`：VS Code 测试 CLI 配置，测试文件匹配 `out/test/**/*.test.js`。
-- `.github/workflows/ci.yml`：GitHub Actions 持续集成流程。对 `main` 分支 push 和 PR 执行依赖安装、编译、测试和 VSIX 打包校验，不发布扩展。
-- `.github/workflows/publish.yml`：GitHub Actions 发布流程。推送 `vX.Y.Z` tag 时，将 tag 版本临时写入 `package.json` / `package-lock.json`，编译、测试、打包并发布到 VS Code Marketplace。
+- `.github/workflows/ci.yml`：GitHub Actions 持续集成流程。对 `main` 分支 push、PR 或手动触发执行依赖安装、编译、测试和 VSIX 打包校验，不发布扩展。
+- `.github/workflows/publish.yml`：GitHub Actions 发布流程。推送 `vX.Y.Z` tag 或手动输入 `X.Y.Z` 版本时，将版本临时写入 `package.json` / `package-lock.json`，编译、测试、打包并发布到 VS Code Marketplace。
 - `README.md` / `README.en.md`：面向用户的中英文说明；用户可见功能变化时应同步更新。
 - `images/`：README 与 Marketplace 使用的图标和功能演示素材。
 
@@ -69,8 +69,8 @@
 - 运行测试：`npm test`。
 - 打包扩展：`npm run package`。
 - 发布补丁/小版本/大版本：`npm run publish:patch`、`npm run publish:minor`、`npm run publish:major`。
-- CI 验证：push 或 PR 到 `main` 时自动运行 `.github/workflows/ci.yml`。
-- Marketplace 自动发布：配置 GitHub Secret `VSCE_PAT` 后，推送 `vX.Y.Z` 格式 tag 触发 `.github/workflows/publish.yml`。版本号以 tag 为准，CI 仅临时改写版本文件，不提交该变更。
+- CI 验证：push 或 PR 到 `main` 时自动运行 `.github/workflows/ci.yml`，也可在 GitHub Actions 页面手动触发。
+- Marketplace 自动发布：配置 GitHub Secret `VSCE_PAT` 后，推送 `vX.Y.Z` 格式 tag 触发 `.github/workflows/publish.yml`；也可在 GitHub Actions 页面手动输入 `X.Y.Z` 版本触发。版本号以 tag 或手动输入值为准，CI 仅临时改写版本文件，不提交该变更。
 
 完成代码修改后，至少运行 `npm run compile`。如果修改了解析、格式化、命令行为、配置项或测试相关代码，还应运行或补充相应测试；新增测试后需先编译，再运行 `npm test`。
 修改 GitHub Actions 发布流程后，至少运行 `npm run compile`、`npm test` 和 `npm run package`。
