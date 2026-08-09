@@ -216,8 +216,21 @@ suite('Extension Test Suite', () => {
 		assert.strictEqual(doc.getText(), expected);
 	});
 
-	test('命令对单个 JSON 片段保持提取格式化行为', async () => {
+	test('命令会保留单个 JSON 片段前后的字符串', async () => {
 		const input = 'prefix {"a":1} suffix';
+		const doc = await vscode.workspace.openTextDocument({ content: input, language: 'plaintext' });
+		const editor = await vscode.window.showTextDocument(doc);
+		editor.options = { insertSpaces: true, tabSize: 4 };
+		const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+		const expected = ['prefix ', '{', '    "a": 1', '}', ' suffix'].join(eol);
+
+		await vscode.commands.executeCommand('json-format.jsonFormat');
+
+		assert.strictEqual(doc.getText(), expected);
+	});
+
+	test('命令对外层字符串包裹的 JSON 仍输出解包后的 JSON', async () => {
+		const input = JSON.stringify('{"a":1}');
 		const doc = await vscode.workspace.openTextDocument({ content: input, language: 'plaintext' });
 		const editor = await vscode.window.showTextDocument(doc);
 		editor.options = { insertSpaces: true, tabSize: 4 };

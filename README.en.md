@@ -5,7 +5,7 @@ Format and normalize JSON or JSON-like strings in the editor.
 Features:
 - Flexible parsing: raw JSON, JSON in escaped strings, multi-layer escapes.
 - Lossless large integers: integers outside JavaScript's safe range keep their original digits and JSON number type.
-- Multi-fragment formatting: when logs or text contain multiple raw JSON/JSONC fragments, non-JSON text is preserved and each JSON fragment is moved to its own line before formatting.
+- In-place fragment formatting: when logs or text contain one or more raw JSON/JSONC fragments, surrounding non-JSON text is preserved and each fragment is moved to its own line before formatting.
 - Unicode unescaping: restore \uXXXX, surrogate pairs, hexadecimal escapes, and common control characters while preserving literal quotes, slashes, and backslashes.
 - JSONC tolerant (optional in parser): comments and trailing commas.
 - PHP array parsing preserves keyword-like text inside strings and supports case-insensitive keywords, exponent numbers, and `(object) array`.

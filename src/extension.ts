@@ -95,7 +95,9 @@ export function activate(context: vscode.ExtensionContext) {
                 formatted = formatJsonFragments(text, fragmentsResult.value, indent, eolStr, shouldDecode);
             } else if (fragmentsResult.value && fragmentsResult.value.length === 1) {
                 const fragment = fragmentsResult.value[0];
-                formatted = formatJsonValue(fragment.value, indent, eolStr, shouldDecode, fragment.exactIntegers);
+                formatted = shouldPreserveSingleFragmentContext(text, fragment)
+                    ? formatJsonFragments(text, [fragment], indent, eolStr, shouldDecode)
+                    : formatJsonValue(fragment.value, indent, eolStr, shouldDecode, fragment.exactIntegers);
             } else {
                 parseResult = await parseJson(text, undefined, sizeBytes);
             }
@@ -233,6 +235,20 @@ function startsWithLineBreak(text: string): boolean {
 
 function endsWithLineBreak(text: string): boolean {
     return text.endsWith('\n') || text.endsWith('\r');
+}
+
+function shouldPreserveSingleFragmentContext(text: string, fragment: ParsedJsonFragment): boolean {
+    const before = text.slice(0, fragment.start);
+    const after = text.slice(fragment.end);
+    if (before.trim().length === 0 && after.trim().length === 0) {
+        return false;
+    }
+
+    try {
+        return typeof JSON.parse(text) !== 'string';
+    } catch {
+        return true;
+    }
 }
 
 export type WorkerParseOptions = { timeoutMs?: number; workerPath?: string };
