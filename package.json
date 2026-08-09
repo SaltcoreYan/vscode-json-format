@@ -2,7 +2,7 @@
   "name": "json-format-sortcore",
   "displayName": "JSON Format (SaltcoreYan)",
   "description": "Format and normalize JSON/JSON-like content",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "icon": "images/icon.png",
   "publisher": "saltcoreyan",
   "license": "Apache-2.0",
@@ -43,7 +43,7 @@
           "type": "number",
           "default": 2,
           "minimum": 0,
-          "description": "最大可解析输入大小（MB）。0 表示不限制。"
+          "description": "最大可解析输入大小（MB），支持小数。0 表示不限制。"
         },
         "json-format.decodeUnicode": {
           "type": "boolean",
@@ -55,6 +55,7 @@
   },
   "scripts": {
     "compile": "tsc -p ./",
+    "lint": "eslint src --max-warnings=0",
     "watch": "tsc -watch -p ./",
     "package": "vsce package",
     "publish:patch": "vsce publish patch",
@@ -69,9 +70,16 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "22.x",
     "@types/vscode": "^1.103.0",
-    "@vscode/test-cli": "^0.0.12",
-    "@vscode/test-electron": "^3.0.0",
-    "@vscode/vsce": "^3.0.0",
-    "typescript": "^5.9.2"
+    "@typescript-eslint/eslint-plugin": "^8.66.0",
+    "@typescript-eslint/parser": "^8.66.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^3.9.2",
+    "eslint": "^10.8.1",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "diff": "8.0.3",
+    "serialize-javascript": "7.0.5"
   }
 }

@@ -16,18 +16,19 @@
 - 默认快捷键：`Ctrl+Alt+J`，仅在编辑器可编辑且聚焦时生效。
 - 支持对选中文本格式化；未选中时格式化整个当前文档。
 - 支持原始 JSON、被转义包裹的 JSON、多层转义 JSON。
+- 支持原样保留超过 JavaScript 安全整数范围的整数，格式化后不改变数字文本或 JSON 类型。
 - 支持 JSONC 容错解析，包括注释和尾逗号。
 - 支持从文本中截取第一个 `{...}` JSON 片段。
 - 支持日志/文本中多个原始 JSON/JSONC 对象或数组片段换到独立行后原地格式化，并保留非 JSON 文本。
-- 支持解析 PHP 风格 `array (...)` 字符串，包括嵌套数组、字符串、数字、布尔值和 `null`。
-- 支持按配置还原字符串中的 Unicode 转义、代理对和常见转义字符。
+- 支持解析 PHP 风格 `array (...)` 字符串，包括嵌套数组、字符串、指数数字、布尔值、`null` 和 `(object) array`，且不会替换字符串内部的关键字。
+- 支持按配置还原字符串中的 Unicode 转义、代理对、十六进制和控制字符转义，并保留字符串中的引号、斜杠和反斜杠。
 - 输出时遵循当前编辑器的缩进设置、Tab 设置、换行符以及 `files.insertFinalNewline`。
 - 对小输入走主线程快速路径；较大或复杂输入使用 worker 解析，避免长时间阻塞扩展宿主。
 - 通过输入大小限制和 worker 超时降低卡死风险。
 
 ## 配置项
 
-- `json-format.maxInputSizeMB`：最大可解析输入大小，默认 `2`，单位 MB；`0` 或小于等于 `0` 表示不限制。
+- `json-format.maxInputSizeMB`：最大可解析输入大小，默认 `2`，单位 MB，支持小数；`0` 或小于等于 `0` 表示不限制。
 - `json-format.decodeUnicode`：是否在输出前还原 Unicode 转义，默认 `true`。
 
 ## 架构与文件职责
@@ -35,6 +36,7 @@
 - `package.json`：声明 VS Code 扩展元数据、命令、快捷键、配置项、脚本和依赖。
 - `src/extension.ts`：扩展激活入口。负责注册命令、读取编辑器内容、检测二进制文本、应用大小限制、选择 JSON 或 PHP array 解析路径、格式化输出并写回编辑器。
 - `src/shared/parseJson.ts`：灵活 JSON 解析模块。负责截取 JSON 片段、扫描多个原始 JSON/JSONC 片段、多轮反转义、标准 `JSON.parse` 解析和 `jsonc-parser` 容错解析。
+- `src/shared/stringifyJson.ts`：无损 JSON 格式化模块。根据解析阶段记录的路径还原超大整数原始文本，并输出指定缩进与换行符。
 - `src/shared/decode.ts`：Unicode 与常见转义解码模块。负责检测原文是否包含可还原转义，并在需要时递归处理对象、数组和字符串。
 - `src/shared/phpArrayParser.ts`：PHP `array (...)` 文本解析模块。负责将 PHP 数组结构转换成 JavaScript 对象，并兼容紧凑 `array(...)` 与 `(object) array (...)` 写法。
 - `src/jsonParserWorker.ts`：worker 线程入口。接收待解析字符串或多片段解析请求，调用 `tryParseFlexible` / `tryParseJsonFragments`，并把解析结果或错误发送回主线程。
@@ -56,23 +58,24 @@
    - JSON 路径调用 `parseJson`。
    - PHP array 路径调用 `parseArray`，内部使用 `parsePhpArray`。
 5. JSON 路径先尝试调用 `tryParseJsonFragments` 识别原始 JSON/JSONC 片段；识别到 2 个及以上有效片段时，保留非 JSON 文本，将各片段换到独立行后原地格式化。
-6. 识别到 1 个有效 JSON 片段时复用该片段解析结果直接格式化；未识别到有效片段时沿用旧流程：小输入先在主线程调用 `tryParseFlexible`；失败或输入较大时使用 `jsonParserWorker.js`。
+6. 解析 JSON/JSONC 时记录超出安全整数范围的数字路径和原始文本；识别到 1 个有效片段时复用该结果，未识别到有效片段时小输入走主线程、失败或大输入使用 `jsonParserWorker.js`。
 7. 解析失败时根据错误位置生成更明确的行列和片段提示。
-8. 解析成功后，若配置开启且原文包含可还原转义，则执行 `deepDecodeUnicode`，再使用 `JSON.stringify` 按编辑器缩进格式化。
+8. 解析成功后，若配置开启且原文包含可还原转义，则执行 `deepDecodeUnicode`，再由无损格式化器按编辑器缩进输出并还原超大整数原文。
 9. 若格式化结果与原文等价，则不写回；否则替换选区或全文。
 
 ## 开发与验证命令
 
 - 安装依赖：`npm install`。
 - 编译：`npm run compile`。
+- 代码检查：`npm run lint`。
 - 监听编译：`npm run watch`。
 - 运行测试：`npm test`。
 - 打包扩展：`npm run package`。
 - 发布补丁/小版本/大版本：`npm run publish:patch`、`npm run publish:minor`、`npm run publish:major`。
-- CI 验证：push 或 PR 到 `main` 时自动运行 `.github/workflows/ci.yml`。
+- CI 验证：push 或 PR 到 `main` 时自动运行 lint、编译、测试和 VSIX 打包。
 - Marketplace 自动发布：配置 GitHub Secret `VSCE_PAT` 后，推送 `vX.Y.Z` 格式 tag 触发 `.github/workflows/publish.yml`。版本号以 tag 为准，CI 仅临时改写版本文件，不提交该变更。
 
-完成代码修改后，至少运行 `npm run compile`。如果修改了解析、格式化、命令行为、配置项或测试相关代码，还应运行或补充相应测试；新增测试后需先编译，再运行 `npm test`。
+完成代码修改后，至少运行 `npm run lint` 和 `npm run compile`。如果修改了解析、格式化、命令行为、配置项或测试相关代码，还应运行或补充相应测试；新增测试后需先编译，再运行 `npm test`。
 修改 GitHub Actions 发布流程后，至少运行 `npm run compile`、`npm test` 和 `npm run package`。
 
 ## AI 修改约束
@@ -94,9 +97,10 @@
 - 从日志或其他文本中截取 `{...}` 后格式化。
 - 日志或其他文本中多个原始 JSON/JSONC 对象或数组片段换到独立行后的原地格式化。
 - 外层字符串包裹和多层转义 JSON。
+- 超大整数在原始 JSON、JSONC、多片段和 worker 路径中的原文保真。
 - JSONC 注释与尾逗号。
 - Unicode 转义、代理对和常见转义字符还原。
-- PHP `array (...)` 的嵌套结构、字符串转义、数字、布尔值和 `null`。
+- PHP `array (...)` 的嵌套结构、字符串关键字、特殊键、指数数字、布尔值和 `null`。
 - 选区替换与全文替换。
 - 大输入 worker 路径、解析超时和取消。
 - `json-format.maxInputSizeMB` 与 `json-format.decodeUnicode` 配置行为。

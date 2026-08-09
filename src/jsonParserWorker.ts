@@ -10,8 +10,9 @@ parentPort?.on('message', (message: string | { mode: 'fragments'; input: string 
             : tryParseJsonFragments(input, 6);
         if (result.value !== null) {
             parentPort!.postMessage({
-                value: result.value,           // 不再 deepDecodeUnicode
-                finalText: result.finalText ?? input
+                value: result.value,
+                finalText: result.finalText ?? input,
+                exactIntegers: 'exactIntegers' in result ? result.exactIntegers : undefined
             });
         } else {
             parentPort!.postMessage({

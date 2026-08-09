@@ -1,9 +1,10 @@
-import { parse as jsoncParse, ParseError } from 'jsonc-parser';
+import { parse as jsoncParse, ParseError, visit, type JSONPath } from 'jsonc-parser';
 
 // 定义解析结果的数据类型
-export type ParseResult = { value: any | null; error?: Error; finalText?: string };
+export type ExactIntegerToken = { path: JSONPath; raw: string };
+export type ParseResult = { value: any | null; error?: Error; finalText?: string; exactIntegers?: ExactIntegerToken[] };
 export type JsonFragmentRange = { start: number; end: number };
-export type ParsedJsonFragment = JsonFragmentRange & { value: any; finalText: string };
+export type ParsedJsonFragment = JsonFragmentRange & { value: any; finalText: string; exactIntegers?: ExactIntegerToken[] };
 export type JsonFragmentsParseResult = { value: ParsedJsonFragment[] | null; error?: Error; finalText?: string };
 export type FlexibleParseOptions = { extractFragment?: boolean };
 
@@ -16,6 +17,71 @@ const RE_QUOTE = /\\"/g;
 const RE_N = /\\n/g;
 const RE_R = /\\r/g;
 const RE_T = /\\t/g;
+const RE_INTEGER = /^-?\d+$/;
+const MAX_SAFE_INTEGER_TEXT = String(Number.MAX_SAFE_INTEGER);
+
+function success(value: any, finalText: string): ParseResult {
+    return {
+        value,
+        finalText,
+        exactIntegers: collectExactIntegers(finalText)
+    };
+}
+
+function collectExactIntegers(text: string): ExactIntegerToken[] {
+    const tokensByPath = new Map<string, ExactIntegerToken>();
+    const clearPath = (pathSupplier: () => JSONPath) => {
+        tokensByPath.delete(JSON.stringify(pathSupplier()));
+    };
+
+    visit(text, {
+        onObjectBegin(_offset, _length, _startLine, _startCharacter, pathSupplier) {
+            clearPath(pathSupplier);
+        },
+        onArrayBegin(_offset, _length, _startLine, _startCharacter, pathSupplier) {
+            clearPath(pathSupplier);
+        },
+        onLiteralValue(value, offset, length, _startLine, _startCharacter, pathSupplier) {
+            const path = [...pathSupplier()];
+            const pathKey = JSON.stringify(path);
+            tokensByPath.delete(pathKey);
+            const raw = text.slice(offset, offset + length);
+            if (typeof value !== 'number' || !isUnsafeInteger(raw)) {
+                return;
+            }
+
+            tokensByPath.set(pathKey, { path, raw });
+        }
+    }, { allowTrailingComma: true });
+
+    return [...tokensByPath.values()];
+}
+
+function isUnsafeInteger(raw: string): boolean {
+    if (!RE_INTEGER.test(raw)) {
+        return false;
+    }
+    const digits = raw.startsWith('-') ? raw.slice(1) : raw;
+    return digits.length > MAX_SAFE_INTEGER_TEXT.length
+        || (digits.length === MAX_SAFE_INTEGER_TEXT.length && digits > MAX_SAFE_INTEGER_TEXT);
+}
+
+function parseStructured(text: string): ParseResult {
+    try {
+        return success(JSON.parse(text), text);
+    } catch (jsonError) {
+        const errors: ParseError[] = [];
+        const value = jsoncParse(text, errors, { allowTrailingComma: true });
+        if (errors.length === 0) {
+            return success(value, text);
+        }
+        return {
+            value: null,
+            error: (jsonError as Error) ?? new Error('JSONC 解析失败：' + JSON.stringify(errors.slice(0, 5))),
+            finalText: text
+        };
+    }
+}
 
 export function tryParseFlexible(input: string, maxDepth = 6, options: FlexibleParseOptions = {}): ParseResult {
     let s = input;
@@ -34,61 +100,48 @@ export function tryParseFlexible(input: string, maxDepth = 6, options: FlexibleP
         }
     }
     
-    // 处理字符串之前，压缩多个反斜杠紧邻引号为 \"（避免后续外层引号判断被多反斜杠干扰）
-    s = s.replace(/\\+\"/g, '\\"');
-
     for (let i = 0; i < maxDepth; i++) {
         s = s.trim();
 
         if (RE_JSON_LIKE.test(s)) {
+            const result = parseStructured(s);
+            if (result.value !== null) {
+                return result;
+            }
+            lastErr = result.error;
+        }
+
+        // 合法的外层 JSON 字符串使用 JSON.parse 精确解开一层。
+        if (RE_OUTER_QUOTED_SAFE.test(s)) {
             try {
-                return { value: JSON.parse(s), finalText: s };
-            } catch (e) {
-                lastErr = e as Error;
-                // 宽松：解析带有注释/尾逗号的 JSON（仅在成功时返回）
-                try {
-                    const errors: ParseError[] = [];
-                    const v = jsoncParse(s, errors, { allowTrailingComma: true });
-                    if (errors.length === 0) {
-                        return { value: v, finalText: s };
-                    }
-                    // 若 JSONC 也失败，继续进入“外层引号/反转义”路径
-                } catch (je) {
-                    // 保留最后错误信息，进入后续反转义尝试
-                    lastErr = (je as Error) || lastErr;
+                const decoded = JSON.parse(s);
+                if (typeof decoded === 'string' && decoded !== s) {
+                    s = decoded;
+                    continue;
                 }
+            } catch (error) {
+                lastErr = error as Error;
             }
         }
 
-        // 仅在安全匹配时才移除外层引号
-        if (RE_OUTER_QUOTED_SAFE.test(s)) {
-            s = s.slice(1, -1);
-        }
-
+        // 兼容未使用外层引号包裹的旧式转义 JSON；仅在正常解析失败后执行。
         const replaced = s.replace(RE_BS, '\\')
                           .replace(RE_QUOTE, '"')
                           .replace(RE_N, '\n')
                           .replace(RE_R, '\r')
                           .replace(RE_T, '\t');
 
-        if (replaced === s) break;
+        if (replaced === s) {
+            break;
+        }
         s = replaced;
     }
 
-    // 最后尝试一次：先 JSON，再 JSONC
-    try {
-        return { value: JSON.parse(s), finalText: s };
-    } catch (e) {
-        lastErr = e as Error;
-        try {
-            const errors: ParseError[] = [];
-            const v = jsoncParse(s, errors, { allowTrailingComma: true });
-            if (errors.length === 0) return { value: v, finalText: s };
-            return { value: null, error: new Error('jsonc-parser errors: ' + JSON.stringify(errors.slice(0, 5))), finalText: s };
-        } catch (je) {
-            return { value: null, error: (je as Error) ?? lastErr, finalText: s };
-        }
+    const finalResult = parseStructured(s);
+    if (finalResult.value !== null) {
+        return finalResult;
     }
+    return { value: null, error: finalResult.error ?? lastErr, finalText: s };
 }
 
 export function tryParseJsonFragments(input: string, maxDepth = 6): JsonFragmentsParseResult {
@@ -103,7 +156,8 @@ export function tryParseJsonFragments(input: string, maxDepth = 6): JsonFragment
                 start: range.start,
                 end: range.end,
                 value: result.value,
-                finalText: result.finalText ?? source
+                finalText: result.finalText ?? source,
+                exactIntegers: result.exactIntegers
             });
         }
     }

@@ -1,189 +1,216 @@
 /**
- * 解析PHP数组字符串为JavaScript对象
- * 支持格式如: array ( 'key' => 'value', 'nested' => array ( ... ) )
+ * 解析 PHP array 字符串为 JavaScript 对象。
  */
-export function parsePhpArray(phpStr: string): any {
-    // let trimmed = phpStr.trim();
-    // const startStr = trimmed.slice(0, 5).toLowerCase();
-    // if (startStr != "array") {
-    //     throw new Error('Invalid PHP array format');
-    // }
-
-    // 删除第一个array前面的内容，以及最后一个 ) 后面的内容
-    const match = phpStr.match(/array[\s\S]*\)/);
-    if (match) {
-        phpStr = match[0];
-    }
-    phpStr = phpStr.replace(/NULL/g, 'null')
-                   .replace(/Null/g, 'null')
-                   .replace(/array\(/g, 'array (')
-                   .replace(/\(object\) array \(/g, 'array (');
-
-    const openIndex = phpStr.indexOf('(');
-    const closeIndex = phpStr.lastIndexOf(')');
-    if (openIndex < 0 || closeIndex <= openIndex) {
-        throw new Error('Invalid PHP array format');
+export function parsePhpArray(input: string): any {
+    const start = findArrayStart(input);
+    if (start < 0) {
+        throw new Error('无效的 PHP array 格式：缺少 array(...)。');
     }
 
-    const inner = phpStr.slice(openIndex + 1, closeIndex).trim();
-    return parseObject(inner);
+    const parsed = parseArray(input, start);
+    return parsed.value;
 }
 
-function parseObject(str: string): any {
+function findArrayStart(input: string): number {
+    let inString = false;
+    let escaped = false;
+
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === "'") {
+                inString = false;
+            }
+            continue;
+        }
+
+        if (ch === "'") {
+            inString = true;
+            continue;
+        }
+
+        if (matchesWord(input, i, 'array')) {
+            let next = skipWhitespace(input, i + 5);
+            if (input[next] === '(') {
+                return i;
+            }
+        }
+    }
+
+    return -1;
+}
+
+function parseObject(input: string, start: number, end: number): any {
     const result: any = {};
-    let i = 0;
+    let index = start;
 
-    while (i < str.length) {
-        // 跳过空白和换行
-        while (i < str.length && isWhitespace(str[i])) i++;
-        if (i >= str.length) break;
+    while (index < end) {
+        index = skipWhitespace(input, index);
+        if (index >= end) {
+            break;
+        }
 
-        // 解析键
-        const key = parseKey(str, i);
-        i = key.end;
+        const key = parseKey(input, index);
+        index = skipWhitespace(input, key.end);
+        if (input.slice(index, index + 2) !== '=>') {
+            throw new Error(`PHP array 解析失败：位置 ${index} 缺少 '=>'。`);
+        }
 
-        // 跳过 '=>'
-        while (i < str.length && isWhitespace(str[i])) i++;
-        if (str.slice(i, i + 2) !== '=>') throw new Error(`Expected '=>' at position ${i}`);
-        i += 2;
-        while (i < str.length && isWhitespace(str[i])) i++;
+        index = skipWhitespace(input, index + 2);
+        const parsedValue = parseValue(input, index);
+        index = skipWhitespace(input, parsedValue.end);
 
-        // 解析值
-        const value = parseValue(str, i);
-        i = value.end;
+        Object.defineProperty(result, String(key.value), {
+            value: parsedValue.value,
+            enumerable: true,
+            configurable: true,
+            writable: true
+        });
 
-        result[key.value] = value.value;
-
-        // 跳过逗号
-        while (i < str.length && isWhitespace(str[i])) i++;
-        if (i < str.length && str[i] === ',') i++;
+        if (index < end) {
+            if (input[index] !== ',') {
+                throw new Error(`PHP array 解析失败：位置 ${index} 应为逗号。`);
+            }
+            index++;
+        }
     }
 
     return result;
 }
 
-function parseKey(str: string, start: number): { value: string | number; end: number } {
-    let i = start;
-    if (str[i] === "'") {
-        i++;
-        let key = '';
-        while (i < str.length && str[i] !== "'") {
-            if (str[i] === '\\') {
-                i++;
-                if (i < str.length) key += str[i];
-            } else {
-                key += str[i];
-            }
-            i++;
-        }
-        if (str[i] !== "'") throw new Error(`Unterminated string key at position ${start}`);
-        i++;
-        return { value: key, end: i };
-    } else if (isDigit(str[i])) {
-        let num = '';
-        while (i < str.length && isDigit(str[i])) {
-            num += str[i];
-            i++;
-        }
-        return { value: parseInt(num, 10), end: i };
+function parseKey(input: string, start: number): { value: string | number; end: number } {
+    if (input[start] === "'") {
+        return parseString(input, start);
     }
-    throw new Error(`Invalid key at position ${start}`);
+
+    const match = /^-?\d+/.exec(input.slice(start));
+    if (!match) {
+        throw new Error(`PHP array 解析失败：位置 ${start} 的键无效。`);
+    }
+    return { value: Number(match[0]), end: start + match[0].length };
 }
 
-function parseValue(str: string, start: number): { value: any; end: number } {
-    let i = start;
-    if (str[i] === "'") {
-        return parseString(str, i);
-    } else if (str.slice(i, i + 5) === 'array') {
-        return parseArray(str, i);
-    } else if (str.slice(i, i + 4) === 'true') {
-        return { value: true, end: i + 4 };
-    } else if (str.slice(i, i + 5) === 'false') {
-        return { value: false, end: i + 5 };
-    } else if (str.slice(i, i + 4) === 'null') {
-        return { value: null, end: i + 4 };
-    } else if (isDigit(str[i]) || str[i] === '-') {
-        let num = '';
-        while (i < str.length && isNumberChar(str[i])) {
-            num += str[i];
-            i++;
-        }
-        return { value: parseFloat(num), end: i };
+function parseValue(input: string, start: number): { value: any; end: number } {
+    if (input[start] === "'") {
+        return parseString(input, start);
     }
-    throw new Error(`Invalid value at position ${start}`);
+
+    let index = start;
+    if (matchesObjectCast(input, index)) {
+        index = skipWhitespace(input, index + '(object)'.length);
+        if (!matchesWord(input, index, 'array')) {
+            throw new Error(`PHP array 解析失败：位置 ${index} 的 (object) 后必须是 array。`);
+        }
+    }
+
+    if (matchesWord(input, index, 'array')) {
+        return parseArray(input, index);
+    }
+    if (matchesWord(input, index, 'true')) {
+        return { value: true, end: index + 4 };
+    }
+    if (matchesWord(input, index, 'false')) {
+        return { value: false, end: index + 5 };
+    }
+    if (matchesWord(input, index, 'null')) {
+        return { value: null, end: index + 4 };
+    }
+
+    const number = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(input.slice(index));
+    if (number) {
+        return { value: Number(number[0]), end: index + number[0].length };
+    }
+
+    throw new Error(`PHP array 解析失败：位置 ${start} 的值无效。`);
 }
 
-function parseString(str: string, start: number): { value: string; end: number } {
-    let i = start + 1; // 跳过开头的 '
+function parseString(input: string, start: number): { value: string; end: number } {
+    let index = start + 1;
     let value = '';
-    while (i < str.length && str[i] !== "'") {
-        if (str[i] === '\\') {
-            i++;
-            if (i < str.length) {
-                if (str[i] === "'") value += "'";
-                else if (str[i] === '\\') value += '\\';
-                else value += '\\' + str[i];
-            }
-        } else {
-            value += str[i];
+
+    while (index < input.length) {
+        const ch = input[index];
+        if (ch === "'") {
+            return { value, end: index + 1 };
         }
-        i++;
+        if (ch === '\\') {
+            index++;
+            if (index >= input.length) {
+                break;
+            }
+            const escaped = input[index];
+            value += escaped === "'" || escaped === '\\' ? escaped : '\\' + escaped;
+        } else {
+            value += ch;
+        }
+        index++;
     }
-    if (str[i] !== "'") throw new Error(`Unterminated string at position ${start}`);
-    i++;
-    return { value, end: i };
+
+    throw new Error(`PHP array 解析失败：位置 ${start} 的字符串未结束。`);
 }
 
-function parseArray(str: string, start: number): { value: any; end: number } {
-    let i = start;
-    if (str.slice(i, i + 6) !== 'array ') throw new Error(`Expected 'array' at position ${i}`);
-    i += 6;
-    while (i < str.length && isWhitespace(str[i])) i++;
-    if (str[i] !== '(') throw new Error(`Expected '(' after 'array' at position ${i}`);
-    i++; // 跳过 (
+function parseArray(input: string, start: number): { value: any; end: number } {
+    if (!matchesWord(input, start, 'array')) {
+        throw new Error(`PHP array 解析失败：位置 ${start} 缺少 array。`);
+    }
 
-    // 找到匹配的 )，但要跳过字符串内部的括号
+    let index = skipWhitespace(input, start + 5);
+    if (input[index] !== '(') {
+        throw new Error(`PHP array 解析失败：位置 ${index} 缺少左括号。`);
+    }
+
+    const contentStart = ++index;
     let depth = 1;
-    let startInner = i;
     let inString = false;
-    
-    while (i < str.length && depth > 0) {
-        if (!inString) {
-            if (str[i] === "'") {
-                inString = true;
-            } else if (str[i] === '(') {
-                depth++;
-            } else if (str[i] === ')') {
-                depth--;
+    let escaped = false;
+
+    while (index < input.length) {
+        const ch = input[index];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === "'") {
+                inString = false;
             }
-        } else {
-            // 在字符串内部
-            if (str[i] === "'") {
-                // 检查是否是转义的引号
-                if (i > 0 && str[i - 1] !== '\\') {
-                    inString = false;
-                }
+        } else if (ch === "'") {
+            inString = true;
+        } else if (ch === '(') {
+            depth++;
+        } else if (ch === ')') {
+            depth--;
+            if (depth === 0) {
+                return { value: parseObject(input, contentStart, index), end: index + 1 };
             }
         }
-        i++;
+        index++;
     }
-    
-    if (depth !== 0) throw new Error(`Unmatched parentheses in array at position ${start}`);
-    
-    // 提取内部内容并解析
-    const inner = str.slice(startInner, i - 1); // 从 startInner 到 ) 之前
-    const value = parseObject(inner);
-    return { value, end: i }; // i 现在指向 ) 之后
+
+    throw new Error(`PHP array 解析失败：位置 ${start} 的括号未闭合。`);
 }
 
-function isWhitespace(ch: string): boolean {
-    return ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t' || ch === '\f';
+function matchesObjectCast(input: string, start: number): boolean {
+    return input.slice(start, start + 8).toLowerCase() === '(object)';
 }
 
-function isDigit(ch: string): boolean {
-    return ch >= '0' && ch <= '9';
+function matchesWord(input: string, start: number, word: string): boolean {
+    if (input.slice(start, start + word.length).toLowerCase() !== word) {
+        return false;
+    }
+    const previous = input[start - 1];
+    const next = input[start + word.length];
+    return (!previous || !/[a-z0-9_]/i.test(previous)) && (!next || !/[a-z0-9_]/i.test(next));
 }
 
-function isNumberChar(ch: string): boolean {
-    return isDigit(ch) || ch === '.' || ch === '-';
+function skipWhitespace(input: string, start: number): number {
+    let index = start;
+    while (index < input.length && /\s/.test(input[index])) {
+        index++;
+    }
+    return index;
 }

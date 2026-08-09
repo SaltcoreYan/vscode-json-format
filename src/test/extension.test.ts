@@ -1,11 +1,14 @@
 import * as assert from 'assert';
+import * as path from 'path';
 
 // You can import and use all API from the 'vscode' module
 // as well as import your extension to test it
 import * as vscode from 'vscode';
-import { hasDecodableEscapes } from '../shared/decode';
+import { deepDecodeUnicode, hasDecodableEscapes } from '../shared/decode';
 import { parsePhpArray } from '../shared/phpArrayParser';
 import { tryParseFlexible, tryParseJsonFragments } from '../shared/parseJson';
+import { stringifyJson } from '../shared/stringifyJson';
+import { parseWithWorker } from '../extension';
 
 suite('Extension Test Suite', () => {
 	vscode.window.showInformationMessage('Start all tests.');
@@ -94,6 +97,100 @@ suite('Extension Test Suite', () => {
 		});
 	});
 
+	test('格式化时原样保留超出安全范围的正负整数', () => {
+		const input = '{"max":9007199254740991,"positive":9007199254740993,"negative":-9007199254740993}';
+		const result = tryParseFlexible(input);
+
+		assert.ok(result.value);
+		assert.deepStrictEqual(result.exactIntegers, [
+			{ path: ['positive'], raw: '9007199254740993' },
+			{ path: ['negative'], raw: '-9007199254740993' }
+		]);
+		const formatted = stringifyJson(result.value, 2, '\n', result.exactIntegers);
+		assert.ok(formatted.includes('"max": 9007199254740991'));
+		assert.ok(formatted.includes('"positive": 9007199254740993'));
+		assert.ok(formatted.includes('"negative": -9007199254740993'));
+	});
+
+	test('JSONC、多片段和嵌套数组保留超大整数', () => {
+		const input = 'log {"items":[9007199254740993,],// 保留\n} next {"id":-9007199254740993}';
+		const result = tryParseJsonFragments(input);
+
+		assert.ok(result.value);
+		assert.strictEqual(result.value.length, 2);
+		assert.deepStrictEqual(result.value[0].exactIntegers, [{ path: ['items', 0], raw: '9007199254740993' }]);
+		assert.deepStrictEqual(result.value[1].exactIntegers, [{ path: ['id'], raw: '-9007199254740993' }]);
+	});
+
+	test('重复键只保留最后一个值对应的整数元数据', () => {
+		const result = tryParseFlexible('{"id":9007199254740993,"id":1,"nested":9007199254740993,"nested":{"ok":true}}');
+
+		assert.deepStrictEqual(result.value, { id: 1, nested: { ok: true } });
+		assert.deepStrictEqual(result.exactIntegers, []);
+	});
+
+	test('合法 JSON 字符串中的反斜杠和引号不会丢失', () => {
+		const expected = { x: '\\"' };
+		const input = JSON.stringify(expected);
+		const result = tryParseFlexible(input);
+
+		assert.deepStrictEqual(result.value, expected);
+	});
+
+	test('继续兼容外层字符串、多层转义和未包裹转义 JSON', () => {
+		const json = '{"a":1}';
+		assert.deepStrictEqual(tryParseFlexible(JSON.stringify(json)).value, { a: 1 });
+		assert.deepStrictEqual(tryParseFlexible(JSON.stringify(JSON.stringify(json))).value, { a: 1 });
+		assert.deepStrictEqual(tryParseFlexible('{\\"a\\":1}').value, { a: 1 });
+	});
+
+	test('PHP 字符串关键字、大小写、指数数字和特殊键保持正确', () => {
+		const input = "ARRAY('text'=>'NULL array(','number'=>1e3,'nested'=>(object) array('ok'=>TRUE),'__proto__'=>'safe')";
+		const result = parsePhpArray(input);
+
+		assert.strictEqual(result.text, 'NULL array(');
+		assert.strictEqual(result.number, 1000);
+		assert.deepStrictEqual(result.nested, { ok: true });
+		assert.strictEqual(Object.prototype.hasOwnProperty.call(result, '__proto__'), true);
+		assert.strictEqual(result.__proto__, 'safe');
+	});
+
+	test('Unicode 递归解码保留 __proto__ 自有属性', () => {
+		const input = JSON.parse('{"__proto__":"\\\\u4e2d\\\\u6587"}');
+		const result = deepDecodeUnicode(input);
+
+		assert.strictEqual(Object.prototype.hasOwnProperty.call(result, '__proto__'), true);
+		assert.strictEqual(result.__proto__, '中文');
+	});
+
+	test('worker 返回超大整数元数据', async () => {
+		const input = '{"padding":"' + 'x'.repeat(70 * 1024) + '","id":9007199254740993}';
+		const result = await parseWithWorker(input, undefined, 'single');
+
+		assert.ok(result.value);
+		assert.deepStrictEqual(result.exactIntegers, [{ path: ['id'], raw: '9007199254740993' }]);
+	});
+
+	test('worker 支持预先取消和可控超时', async () => {
+		const cancellation = new vscode.CancellationTokenSource();
+		cancellation.cancel();
+		const cancelled = await parseWithWorker('{"a":1}', cancellation.token, 'single');
+		assert.strictEqual(cancelled.value, null);
+		assert.strictEqual(cancelled.error?.message, '已取消');
+
+		const timedOut = await parseWithWorker('{"a":1}', undefined, 'single', { timeoutMs: 0 });
+		assert.strictEqual(timedOut.value, null);
+		assert.strictEqual(timedOut.error?.message, '解析超时');
+	});
+
+	test('worker 提前退出时立即返回错误', async () => {
+		const workerPath = path.join(__dirname, 'fixtures', 'exitWorker.js');
+		const result = await parseWithWorker('{"a":1}', undefined, 'single', { workerPath });
+
+		assert.strictEqual(result.value, null);
+		assert.match(result.error?.message ?? '', /提前退出/);
+	});
+
 	test('命令会原地格式化日志中的多个 JSON 片段', async () => {
 		const input = '2026-06-12 11:50:34 | 发送模板消息3454653 | \n{"touser":"u","data":{"thing3":{"value":"竹建波123"}}}\n | \n{"errcode":0,"errmsg":"ok","msgid":4557429452950913000}\n | 127.0.0.1';
 		const expected = '2026-06-12 11:50:34 | 发送模板消息3454653 | \n{\n    "touser": "u",\n    "data": {\n        "thing3": {\n            "value": "竹建波123"\n        }\n    }\n}\n | \n{\n    "errcode": 0,\n    "errmsg": "ok",\n    "msgid": 4557429452950913000\n}\n | 127.0.0.1';
@@ -130,5 +227,36 @@ suite('Extension Test Suite', () => {
 		await vscode.commands.executeCommand('json-format.jsonFormat');
 
 		assert.strictEqual(doc.getText(), expected);
+	});
+
+	test('命令格式化后保留超大整数和合法转义字符串', async () => {
+		const escapedValue = '\\"';
+		const input = '{"id":9007199254740993,"text":' + JSON.stringify(escapedValue) + '}';
+		const doc = await vscode.workspace.openTextDocument({ content: input, language: 'plaintext' });
+		const editor = await vscode.window.showTextDocument(doc);
+		editor.options = { insertSpaces: true, tabSize: 4 };
+
+		await vscode.commands.executeCommand('json-format.jsonFormat');
+
+		assert.ok(doc.getText().includes('"id": 9007199254740993'));
+		assert.strictEqual(JSON.parse(doc.getText()).text, escapedValue);
+	});
+
+	test('小数 MB 配置会按实际字节限制输入', async () => {
+		const config = vscode.workspace.getConfiguration('json-format');
+		const previous = config.inspect<number>('maxInputSizeMB')?.globalValue;
+		await config.update('maxInputSizeMB', 0.0001, vscode.ConfigurationTarget.Global);
+
+		try {
+			const input = '{"text":"' + 'x'.repeat(256) + '"}';
+			const doc = await vscode.workspace.openTextDocument({ content: input, language: 'plaintext' });
+			await vscode.window.showTextDocument(doc);
+
+			await vscode.commands.executeCommand('json-format.jsonFormat');
+
+			assert.strictEqual(doc.getText(), input);
+		} finally {
+			await config.update('maxInputSizeMB', previous, vscode.ConfigurationTarget.Global);
+		}
 	});
 });
