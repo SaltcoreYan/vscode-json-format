@@ -1,13 +1,22 @@
 import { parentPort } from 'worker_threads';
 import { tryParseFlexible, tryParseJsonFragments } from './shared/parseJson';
 
+type WorkerMessage =
+    | string
+    | { mode?: 'fragments' | 'single'; input: string; extractFragment?: boolean };
+
 //  worker 里解析json
-parentPort?.on('message', (message: string | { mode: 'fragments'; input: string }) => {
+parentPort?.on('message', (message: WorkerMessage) => {
     const input = typeof message === 'string' ? message : message.input;
     try {
-        const result = typeof message === 'string'
-            ? tryParseFlexible(input, 6)
-            : tryParseJsonFragments(input, 6);
+        let result;
+        if (typeof message === 'string') {
+            result = tryParseFlexible(input, 6);
+        } else if (message.mode === 'fragments') {
+            result = tryParseJsonFragments(input, 6);
+        } else {
+            result = tryParseFlexible(input, 6, { extractFragment: message.extractFragment });
+        }
         if (result.value !== null) {
             parentPort!.postMessage({
                 value: result.value,

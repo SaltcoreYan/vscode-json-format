@@ -36,7 +36,7 @@
 - `package.json`：声明 VS Code 扩展元数据、命令、快捷键、配置项、脚本和依赖。
 - `src/extension.ts`：扩展激活入口。负责注册命令、读取编辑器内容、检测二进制文本、应用大小限制、选择 JSON 或 PHP array 解析路径、格式化输出并写回编辑器。
 - `src/shared/parseJson.ts`：灵活 JSON 解析模块。负责截取 JSON 片段、扫描多个原始 JSON/JSONC 片段、多轮反转义、标准 `JSON.parse` 解析和 `jsonc-parser` 容错解析。
-- `src/shared/stringifyJson.ts`：无损 JSON 格式化模块。根据解析阶段记录的路径还原超大整数原始文本，并输出指定缩进与换行符。
+- `src/shared/stringifyJson.ts`：无损 JSON 格式化模块。根据解析阶段记录的路径还原超大整数原始文本，并输出指定缩进与换行符；序列化时复用 path 数组以减少分配。
 - `src/shared/decode.ts`：Unicode 与常见转义解码模块。负责检测原文是否包含可还原转义，并在需要时递归处理对象、数组和字符串。
 - `src/shared/phpArrayParser.ts`：PHP `array (...)` 文本解析模块。负责将 PHP 数组结构转换成 JavaScript 对象，并兼容紧凑 `array(...)` 与 `(object) array (...)` 写法。
 - `src/jsonParserWorker.ts`：worker 线程入口。接收待解析字符串或多片段解析请求，调用 `tryParseFlexible` / `tryParseJsonFragments`，并把解析结果或错误发送回主线程。
@@ -55,10 +55,10 @@
 2. 命令运行时读取当前活动编辑器；若无编辑器、内容为空或样本文本含 NUL 字符，则提示并退出。
 3. 根据是否有选区决定处理选中内容或整个文件，并应用 `json-format.maxInputSizeMB`。
 4. 通过首个 `{`、`[` 或 `array` 判断解析路径：
-   - JSON 路径调用 `parseJson`。
+   - JSON 路径见下一步。
    - PHP array 路径调用 `parseArray`，内部使用 `parsePhpArray`。
-5. JSON 路径先尝试调用 `tryParseJsonFragments` 识别原始 JSON/JSONC 片段；识别到一个或多个有效片段时，保留前后的非 JSON 文本，将各片段换到独立行后原地格式化；外层字符串包裹的 JSON 仍解包为纯 JSON。
-6. 解析 JSON/JSONC 时记录超出安全整数范围的数字路径和原始文本；未识别到有效片段时小输入走主线程、失败或大输入使用 `jsonParserWorker.js`。
+5. JSON 路径：若 `isCompleteJsonDocument`（trim 后首尾括号配对的廉价判断）为真，则以 `extractFragment: false` 走 `parseJson`，避免二次片段扫描；解析失败再回退片段路径。否则调用 `tryParseJsonFragments` 识别原始 JSON/JSONC 片段。识别到一个或多个有效片段时，保留前后的非 JSON 文本，将各片段换到独立行后原地格式化；外层字符串包裹的 JSON 仍解包为纯 JSON；未识别到有效片段时回退 `parseJson`。
+6. 解析 JSON/JSONC 时仅在原文可能含超长整数时 `visit` 收集超出安全整数范围的数字路径和原始文本；小输入走主线程、失败或大输入使用 `jsonParserWorker.js`。
 7. 解析失败时根据错误位置生成更明确的行列和片段提示。
 8. 解析成功后，若配置开启且原文包含可还原转义，则执行 `deepDecodeUnicode`，再由无损格式化器按编辑器缩进输出并还原超大整数原文。
 9. 若格式化结果与原文等价，则不写回；否则替换选区或全文。

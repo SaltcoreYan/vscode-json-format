@@ -6,7 +6,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { deepDecodeUnicode, hasDecodableEscapes } from '../shared/decode';
 import { parsePhpArray } from '../shared/phpArrayParser';
-import { tryParseFlexible, tryParseJsonFragments } from '../shared/parseJson';
+import { isCompleteJsonDocument, tryParseFlexible, tryParseJsonFragments } from '../shared/parseJson';
 import { stringifyJson } from '../shared/stringifyJson';
 import { parseWithWorker } from '../extension';
 
@@ -73,6 +73,24 @@ suite('Extension Test Suite', () => {
 		const result = tryParseFlexible('prefix {"a":1} suffix', 6, { extractFragment: false });
 
 		assert.strictEqual(result.value, null);
+	});
+
+	test('识别整段完整 JSON 文档并排除带杂质文本', () => {
+		assert.strictEqual(isCompleteJsonDocument('{"a":1}'), true);
+		assert.strictEqual(isCompleteJsonDocument('[1, 2, /* c */ 3]'), true);
+		assert.strictEqual(isCompleteJsonDocument('prefix {"a":1}'), false);
+		assert.strictEqual(isCompleteJsonDocument('{"a":1} trailing'), false);
+		assert.strictEqual(isCompleteJsonDocument(JSON.stringify('{"a":1}')), false);
+		// 廉价信封判断可能对相邻多文档误判为 true；调用方关闭片段截取后应解析失败并回退
+		assert.strictEqual(isCompleteJsonDocument('{"a":1}{"b":2}'), true);
+		assert.strictEqual(tryParseFlexible('{"a":1}{"b":2}', 6, { extractFragment: false }).value, null);
+	});
+
+	test('无超长整数时不生成 exactIntegers 元数据', () => {
+		const result = tryParseFlexible('{"a":1,"b":9007199254740991}');
+
+		assert.ok(result.value);
+		assert.deepStrictEqual(result.exactIntegers, []);
 	});
 
 	test('检测原文是否包含需要递归还原的转义内容', () => {

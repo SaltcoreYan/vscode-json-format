@@ -11,6 +11,7 @@ export function stringifyJson(
         ? ' '.repeat(Math.min(10, Math.max(0, indent)))
         : indent.slice(0, 10);
 
+    // 复用同一 path 数组，避免深层递归时反复复制
     return stringifyValue(value, [], 0, indentUnit, eol, exactByPath);
 }
 
@@ -42,9 +43,12 @@ function stringifyValue(
         if (value.length === 0) {
             return '[]';
         }
-        const items = value.map((item, index) =>
-            indent.repeat(depth + 1) + stringifyValue(item, [...path, index], depth + 1, indent, eol, exactByPath)
-        );
+        const items: string[] = [];
+        for (let index = 0; index < value.length; index++) {
+            path.push(index);
+            items.push(indent.repeat(depth + 1) + stringifyValue(value[index], path, depth + 1, indent, eol, exactByPath));
+            path.pop();
+        }
         return '[' + eol + items.join(',' + eol) + eol + indent.repeat(depth) + ']';
     }
 
@@ -52,11 +56,16 @@ function stringifyValue(
     if (keys.length === 0) {
         return '{}';
     }
-    const properties = keys.map(key =>
-        indent.repeat(depth + 1)
-        + JSON.stringify(key)
-        + ': '
-        + stringifyValue(value[key], [...path, key], depth + 1, indent, eol, exactByPath)
-    );
+    const properties: string[] = [];
+    for (const key of keys) {
+        path.push(key);
+        properties.push(
+            indent.repeat(depth + 1)
+            + JSON.stringify(key)
+            + ': '
+            + stringifyValue(value[key], path, depth + 1, indent, eol, exactByPath)
+        );
+        path.pop();
+    }
     return '{' + eol + properties.join(',' + eol) + eol + indent.repeat(depth) + '}';
 }

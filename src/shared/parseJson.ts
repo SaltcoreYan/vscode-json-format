@@ -18,6 +18,8 @@ const RE_N = /\\n/g;
 const RE_R = /\\r/g;
 const RE_T = /\\t/g;
 const RE_INTEGER = /^-?\d+$/;
+// 安全整数最大 16 位；出现 16 位及以上数字才可能需要原文保真
+const RE_MAYBE_UNSAFE_INT = /-?\d{16,}/;
 const MAX_SAFE_INTEGER_TEXT = String(Number.MAX_SAFE_INTEGER);
 
 function success(value: any, finalText: string): ParseResult {
@@ -29,6 +31,11 @@ function success(value: any, finalText: string): ParseResult {
 }
 
 function collectExactIntegers(text: string): ExactIntegerToken[] {
+    // 廉价预检：原文无明显超长整数时跳过整树 visit
+    if (!RE_MAYBE_UNSAFE_INT.test(text)) {
+        return [];
+    }
+
     const tokensByPath = new Map<string, ExactIntegerToken>();
     const clearPath = (pathSupplier: () => JSONPath) => {
         tokensByPath.delete(JSON.stringify(pathSupplier()));
@@ -55,6 +62,20 @@ function collectExactIntegers(text: string): ExactIntegerToken[] {
     }, { allowTrailingComma: true });
 
     return [...tokensByPath.values()];
+}
+
+/**
+ * 廉价判断整段是否像完整 JSON/JSONC 对象或数组（trim 后首尾括号配对）。
+ * 不做结构扫描；相邻多文档等误判由调用方在解析失败后回退片段路径。
+ */
+export function isCompleteJsonDocument(input: string): boolean {
+    const s = input.trim();
+    if (s.length < 2) {
+        return false;
+    }
+    const first = s[0];
+    const last = s[s.length - 1];
+    return (first === '{' && last === '}') || (first === '[' && last === ']');
 }
 
 function isUnsafeInteger(raw: string): boolean {

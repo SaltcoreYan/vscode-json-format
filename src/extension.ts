@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
 import { deepDecodeUnicode, hasDecodableEscapes } from './shared/decode';
-import { type ExactIntegerToken, type JsonFragmentsParseResult, type ParsedJsonFragment, type ParseResult, tryParseFlexible, tryParseJsonFragments } from './shared/parseJson';
+import { type ExactIntegerToken, type JsonFragmentsParseResult, isCompleteJsonDocument, type ParsedJsonFragment, type ParseResult, tryParseFlexible, tryParseJsonFragments } from './shared/parseJson';
 import { parsePhpArray } from './shared/phpArrayParser';
 import { stringifyJson } from './shared/stringifyJson';
 
@@ -71,17 +71,14 @@ export function activate(context: vscode.ExtensionContext) {
         const eolStr = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
 
         // 仅在主线程做一次 Unicode 还原
-        const cfg = vscode.workspace.getConfiguration('json-format');
-        const enableDecode = cfg.get<boolean>('decodeUnicode', true);
+        const enableDecode = config.get<boolean>('decodeUnicode', true);
         const shouldDecode = enableDecode && hasDecodableEscapes(text);
 
         let parseResult: ParseResult | null = null;
         let formatted: string | null = null;
 
-        const trimmedText = text;
-
         const regex = /({|\[)|(array)/i;
-        const match = trimmedText.match(regex);
+        const match = text.match(regex);
 
         if (!match) {
             vscode.window.showInformationMessage('不支持此数据格式。');
@@ -89,17 +86,24 @@ export function activate(context: vscode.ExtensionContext) {
         }
 
         if (match[1]) {
-            // 说明是json
-            const fragmentsResult = await parseJsonFragments(text, undefined, sizeBytes);
-            if (fragmentsResult.value && fragmentsResult.value.length > 1) {
-                formatted = formatJsonFragments(text, fragmentsResult.value, indent, eolStr, shouldDecode);
-            } else if (fragmentsResult.value && fragmentsResult.value.length === 1) {
-                const fragment = fragmentsResult.value[0];
-                formatted = shouldPreserveSingleFragmentContext(text, fragment)
-                    ? formatJsonFragments(text, [fragment], indent, eolStr, shouldDecode)
-                    : formatJsonValue(fragment.value, indent, eolStr, shouldDecode, fragment.exactIntegers);
-            } else {
-                parseResult = await parseJson(text, undefined, sizeBytes);
+            // 廉价信封判断通过则直解析（关闭片段截取，避免二次扫描）；失败再回退片段路径
+            let parsedAsComplete = false;
+            if (isCompleteJsonDocument(text)) {
+                parseResult = await parseJson(text, undefined, sizeBytes, { extractFragment: false });
+                parsedAsComplete = parseResult.value !== null;
+            }
+            if (!parsedAsComplete) {
+                const fragmentsResult = await parseJsonFragments(text, undefined, sizeBytes);
+                if (fragmentsResult.value && fragmentsResult.value.length > 1) {
+                    formatted = formatJsonFragments(text, fragmentsResult.value, indent, eolStr, shouldDecode);
+                } else if (fragmentsResult.value && fragmentsResult.value.length === 1) {
+                    const fragment = fragmentsResult.value[0];
+                    formatted = shouldPreserveSingleFragmentContext(text, fragment)
+                        ? formatJsonFragments(text, [fragment], indent, eolStr, shouldDecode)
+                        : formatJsonValue(fragment.value, indent, eolStr, shouldDecode, fragment.exactIntegers);
+                } else {
+                    parseResult = await parseJson(text, undefined, sizeBytes);
+                }
             }
         } else if (match[2]) {
             // 说明是array
@@ -251,7 +255,8 @@ function shouldPreserveSingleFragmentContext(text: string, fragment: ParsedJsonF
     }
 }
 
-export type WorkerParseOptions = { timeoutMs?: number; workerPath?: string };
+export type WorkerParseOptions = { timeoutMs?: number; workerPath?: string; extractFragment?: boolean };
+type ParseJsonOptions = { extractFragment?: boolean };
 
 export function parseWithWorker(input: string, token: vscode.CancellationToken | undefined, mode: 'single', options?: WorkerParseOptions): Promise<ParseResult>;
 export function parseWithWorker(input: string, token: vscode.CancellationToken | undefined, mode: 'fragments', options?: WorkerParseOptions): Promise<JsonFragmentsParseResult>;
@@ -325,19 +330,29 @@ export async function parseWithWorker(
                 }
             });
 
-            worker.postMessage(mode === 'fragments' ? { mode, input } : input);
+            worker.postMessage(
+                mode === 'fragments'
+                    ? { mode, input }
+                    : { mode: 'single', input, extractFragment: options.extractFragment }
+            );
         });
     } catch (e) {
         return { value: null, error: e as Error, finalText: input };
     }
 }
 
-async function parseJson(text: string, token?: vscode.CancellationToken, sizeBytes = Buffer.byteLength(text, 'utf8')): Promise<ParseResult> {
+async function parseJson(
+    text: string,
+    token?: vscode.CancellationToken,
+    sizeBytes = Buffer.byteLength(text, 'utf8'),
+    options: ParseJsonOptions = {}
+): Promise<ParseResult> {
+    const flexibleOptions = options.extractFragment === false ? { extractFragment: false as const } : {};
 
     // 快速路径：小输入优先在主线程解析（最多尝试 3 层反转义）
     let parseResult: ParseResult | null = null;
     if (sizeBytes <= SMALL_INPUT_THRESHOLD) {
-        const quick = tryParseFlexible(text, 3);
+        const quick = tryParseFlexible(text, 3, flexibleOptions);
         if (quick.value !== null) {
             parseResult = quick;
         }
@@ -349,7 +364,7 @@ async function parseJson(text: string, token?: vscode.CancellationToken, sizeByt
             { location: vscode.ProgressLocation.Notification, title: '解析 JSON...', cancellable: true },
             async (_progress, token) => {
                 await new Promise(r => setTimeout(r, 0));
-                return parseWithWorker(text, token, 'single');
+                return parseWithWorker(text, token, 'single', { extractFragment: options.extractFragment });
             }
         );
     }
